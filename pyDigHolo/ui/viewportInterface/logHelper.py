@@ -6,7 +6,7 @@ import logging
 import os
 from pathlib import Path
 
-from ..config import load_app_settings
+from ...config import load_app_settings
 
 _LOGGER_NAME = "DigHoloViewport"
 _cache: logging.Logger | None = None

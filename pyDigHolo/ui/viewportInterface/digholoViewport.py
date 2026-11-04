@@ -32,7 +32,7 @@ from .digholoViewportViews import (
 from .logHelper import get_logger
 
 if TYPE_CHECKING:
-    from ..digholoObject import DigHolo
+    from ...digholoObject import DigHolo
 
 _TITLE_PAD_H = 36
 _BORDER_PAD = 16

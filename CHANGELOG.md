@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Split `pyDigHolo.ui` into `viewportInterface` and `settingsInterface` (stable `pyDigHolo.ui` re-exports).
+- `DigHoloProperties` widget: GroupBox `setProps` editor (µm/nm/deg display units), JSON Save/Load, in-memory Backup/Restore, optional `remote()` polling.
+- `DigHolo` holds `_process_grab_lock` around `autoAlign` and every `getViewPort` so the feeder thread cannot re-enter the C++ object while a batch is in flight. digHolo keeps pointers into caller and internal buffers; a concurrent call can race that memory and leak or corrupt it.
+- `DigHoloFeeder` pause, resume, and kill drive the pause event so the stream actually stops and joins.
+
 ## [0.2.0]
 
 Threading-safe batch/viewport sync, live DigHolo viewport UI, and unified app settings.

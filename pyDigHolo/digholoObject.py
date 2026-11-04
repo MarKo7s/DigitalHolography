@@ -217,21 +217,24 @@ class DigHolo:
         Returns:
 
         """
-        if not self.props.adopt_frame_shape(frameBuffer.shape, batchCount, AvgCount):
-            return
+        #! Lock the autoalign in case other thread was processing a batch (typically if camera is streaming and digholo is processing)
+        with self._process_grab_lock:
 
-        self.props.apply(dh_dll, self._handleIdx)
+            if not self.props.adopt_frame_shape(frameBuffer.shape, batchCount, AvgCount):
+                return
 
-        frameBufferPtr = frameBuffer.ctypes.data_as(ctypes.POINTER(ctypes.c_float))        
-        if AvgCount:
-           dh_dll.digHoloSetBatchAvg(self._handleIdx, self.props.get_batch_count(), frameBufferPtr,
-                                                            self.props.get_avg_count(), AvgMode)
-        else:
-            dh_dll.digHoloSetBatch(self._handleIdx, self.props.get_batch_count(), frameBufferPtr)
+            self.props.apply(dh_dll, self._handleIdx)
+
+            frameBufferPtr = frameBuffer.ctypes.data_as(ctypes.POINTER(ctypes.c_float))        
+            if AvgCount:
+                dh_dll.digHoloSetBatchAvg(self._handleIdx, self.props.get_batch_count(), frameBufferPtr,
+                                                                self.props.get_avg_count(), AvgMode)
+            else:
+                dh_dll.digHoloSetBatch(self._handleIdx, self.props.get_batch_count(), frameBufferPtr)
 
 
 
-        dh_dll.digHoloAutoAlign(self._handleIdx)
+            dh_dll.digHoloAutoAlign(self._handleIdx)
 
         # self.processBatch(
         #     frameBuffer,
@@ -474,16 +477,13 @@ class DigHolo:
 
     def getViewPort(self, idx: int, forceProcessing=0):
         """RGB bitmap of an internal buffer. idx 0-9 selects the viewport."""
-        if idx == 0:
+        if idx == 0 or idx > 9:
             print("Allowed viewports are: 1-9")
             return None
-        #! Protect viewport 1 since it does not copy the frame and some thread could be setting a new processbatch and other trying to read the viewport
-        #! No need for lock with the other viewports since they copy the frame and it is handled by C++
-        if idx == 1:
-            with self._process_grab_lock:
-                return results.getViewPort(dh_dll, self._handleIdx, idx, forceProcessing)
-        else:
+        #! Protected against a race accessing the C++ digHolo object while another thread is processing
+        with self._process_grab_lock:
             return results.getViewPort(dh_dll, self._handleIdx, idx, forceProcessing)
+        
 
 
 

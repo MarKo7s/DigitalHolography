@@ -143,7 +143,7 @@ class DigHoloFeeder(threading.Thread):
 
     def kill(self):
         if self.is_alive() and not self._kill_tread:
-            self.pause_event.set()
+            self.pause_event.clear()
             self._kill_tread = True
             self.join()
         else:
@@ -151,9 +151,9 @@ class DigHoloFeeder(threading.Thread):
 
     def pause(self):
         if self.is_alive() and not self._kill_tread:
-            self.pause_event.set()
+            self.pause_event.clear()
 
     def resume(self):
         if self.is_alive() and not self._kill_tread:
-            self.pause_event.clear()
+            self.pause_event.set()
 

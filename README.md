@@ -43,7 +43,8 @@ On Windows, install PySide6 (and other Qt deps) via pip — do not mix conda Qt 
 | `Properties` | Settings dictionary applied to / read from the DLL |
 | `digholoResults` | Fields, coefficients, Fourier planes, viewports |
 | `DigHoloFeeder` | Background thread: camera frames → `processBatch` |
-| `pyDigHolo.ui.DigHoloViewport` | Live multi-mode viewport windows |
+| `pyDigHolo.ui.viewportInterface` | Live multi-mode viewport windows (`DigHoloViewport`) |
+| `pyDigHolo.ui.settingsInterface` | `setProps` editor (`DigHoloProperties`) + JSON load/save |
 | `config/appSettings.json` | Logger paths and flags |
 
 ## What digHolo does (brief)
@@ -219,14 +220,26 @@ vp.start()
 - **Modes** panel: checkboxes open floating plots (camera, Fourier, field, …), tiled from the top-left.
 - **Snap all / Float all**: group into one window or separate again.
 - Closing a plot (or the snap host) clears the matching checkbox(es).
-- Window size follows array aspect ratio and `VIEWPORT_DEFAULT_SIZE` in `digholoViewportViews.py`.
+- Window size follows array aspect ratio and `VIEWPORT_DEFAULT_SIZE` in `viewportInterface/digholoViewportViews.py`.
 - Logs: `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\Viewport\DigHoloViewport.log` (`appSettings.json`; `reset_logger` truncates each new `DigHoloViewport`).
 
 <!-- gui-screenshot -->
 ![DigHolo Viewport](docs/images/gui.png)
 <!-- /gui-screenshot -->
 
-Further widgets can attach the same way: hold a `DigHolo` reference, poll under the process lock where needed, and call `setProps` / result getters for live controls.
+## Properties widget
+
+Same attach pattern — holds a `DigHolo` and calls `setProps` / `getProps`. GroupBoxes follow the `setProps` field groups above. The form shows µm / nm / deg for convenience (`PixelSize`, beam centres, waist in µm; `Wavelength` in nm; tilts in deg; defocus in D) and converts to the SI values `setProps` expects. Beam centre / waist steps are 10 µm; tilt/defocus show 2 decimals with 0.01 steps. `batchCount`, `AvgCount`, `FrameWidth`, and `FrameHeight` are read-only. Save/Load (JSON under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\settings`) and in-memory Backup/Restore sit at the top.
+
+```python
+from pyDigHolo.ui import DigHoloProperties
+
+props_ui = DigHoloProperties(dh)
+props_ui.show()
+# props_ui.remote(active=True, polling_rate_ms=500)  # when another thread updates props
+```
+
+`remote(active=..., polling_rate_ms=..., disable_interface=...)` polls `getProps` into the form when something else mutates DigHolo; leave it off when you are only editing from this widget.
 
 ## Threading and buffers
 
