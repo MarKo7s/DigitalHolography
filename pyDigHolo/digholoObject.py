@@ -9,7 +9,7 @@ import json
 import logging
 from pathlib import Path
 
-from threading import Lock
+from threading import RLock
 
 
 log = logging.getLogger("digHolo")
@@ -95,7 +95,10 @@ class DigHolo:
         self.props = Properties()
         self._properties = self.props.as_dict()
         self._batch_frame_buffer_ptr = None
-        self._process_grab_lock = Lock()
+        # RLock: a method that already holds it may call another (autoAlign -> getProps).
+        # The feeder thread still waits until this thread releases every hold.
+        # Copy DLL pointers before leaving the lock; the feeder may free them after.
+        self._process_grab_lock = RLock()
         self.setProps(**kwargs)  # update self._properties and digholo.dll setProps
 
         if consoleRedirectToFile:
@@ -104,7 +107,15 @@ class DigHolo:
 
     def __del__(self):
         """Destructor to destory the digital holograph object."""
-        error=dh_dll.digHoloDestroy(self._handleIdx)
+        handle = getattr(self, "_handleIdx", None)
+        if handle is None:
+            return
+        lock = getattr(self, "_process_grab_lock", None)
+        if lock is None:
+            error=dh_dll.digHoloDestroy(handle)
+        else:
+            with lock:
+                error=dh_dll.digHoloDestroy(handle)
         if error==0:
             print("DigHolo has been destroyed")
         else:
@@ -119,8 +130,9 @@ class DigHolo:
             ValueError: If any keys in kwargs are not valid properties.
         """
 
-        self.props.update(**kwargs)
-        self.props.apply(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            self.props.update(**kwargs)
+            self.props.apply(dh_dll, self._handleIdx)
 
 
     def getProps(self, print_it=False):
@@ -129,12 +141,14 @@ class DigHolo:
         then returns that dictionary.
         """
 
-        self.props.read(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            self.props.read(dh_dll, self._handleIdx)
+            props = dict(self.props.as_dict())
 
         if print_it:
-            self.printProps(self.props.as_dict())
+            self.printProps(props)
 
-        return self.props.as_dict()
+        return props
 
     def printProps(self, props=None):
         if not props:
@@ -148,9 +162,9 @@ class DigHolo:
 
     def setRefCalibrationIntensity(self, cal):
         calPtr = cal.ctypes.data_as(ctypes.POINTER(ctypes.c_ushort))
-        wavelengthCount, width, height = self.props.get_calibration_frame()
-
-        dh_dll.digHoloConfigSetRefCalibrationIntensity(self._handleIdx, calPtr, wavelengthCount, width, height)
+        with self._process_grab_lock:
+            wavelengthCount, width, height = self.props.get_calibration_frame()
+            dh_dll.digHoloConfigSetRefCalibrationIntensity(self._handleIdx, calPtr, wavelengthCount, width, height)
 
     def setBatchCalibration(self, cal_array, polCount=1, batchCount=None):
         cal_array = np.atleast_2d(cal_array)   # shape (1, batchcount)
@@ -179,20 +193,25 @@ class DigHolo:
         float_view = np.ascontiguousarray(float_view, dtype=np.float32)
         flat_array = float_view.ravel()
         cal_ptr = flat_array.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        dh_dll.digHoloConfigSetBatchCalibration(self._handleIdx, cal_ptr, polCount, batchCount)
+        with self._process_grab_lock:
+            dh_dll.digHoloConfigSetBatchCalibration(self._handleIdx, cal_ptr, polCount, batchCount)
 
     def setBatchCalibrationEnabled(self, enabled=True):
-        dh_dll.digHoloConfigSetBatchCalibrationEnabled(self._handleIdx, enabled)
+        with self._process_grab_lock:
+            dh_dll.digHoloConfigSetBatchCalibrationEnabled(self._handleIdx, enabled)
 
     def getBatchCalibrationEnabled(self):
-        return dh_dll.digHoloConfigGetBatchCalibrationEnabled(self._handleIdx)
+        with self._process_grab_lock:
+            return dh_dll.digHoloConfigGetBatchCalibrationEnabled(self._handleIdx)
 
     def setAutoAlignPolIndependence(self, independence=True):
-        self.dll.digHoloConfigSetAutoAlignPolIndependence(self._handleIdx, independence)
-        return self.getAutoAlignPolIndependence()
+        with self._process_grab_lock:
+            self.dll.digHoloConfigSetAutoAlignPolIndependence(self._handleIdx, independence)
+            return self.dll.digHoloConfigGetAutoAlignPolIndependence(self._handleIdx)
 
     def getAutoAlignPolIndependence(self):
-        return self.dll.digHoloConfigGetAutoAlignPolIndependence(self._handleIdx)
+        with self._process_grab_lock:
+            return self.dll.digHoloConfigGetAutoAlignPolIndependence(self._handleIdx)
 
     def autoAlign(self, frameBuffer, batchCount=1, AvgCount=0, AvgMode=dh_dll.DIGHOLO_AVGMODE_SEQUENTIAL):
         """
@@ -219,6 +238,7 @@ class DigHolo:
         """
         #! Lock the autoalign in case other thread was processing a batch (typically if camera is streaming and digholo is processing)
         with self._process_grab_lock:
+            frameBuffer = self._prepare_frame_buffer(frameBuffer) #This was not called befored
 
             if not self.props.adopt_frame_shape(frameBuffer.shape, batchCount, AvgCount):
                 return
@@ -236,29 +256,12 @@ class DigHolo:
 
             dh_dll.digHoloAutoAlign(self._handleIdx)
 
-        # self.processBatch(
-        #     frameBuffer,
-        #     CalculateMetrics=True,
-        #     batchCount=batchCount,
-        #     AvgCount=AvgCount,
-        #     AvgMode=AvgMode
-        # )
-
-        self.getProps()
-        # self.SaveBatchFile("Batch", frameBuffer, False)
-        
-        # Get the Coef matrix and metrics  
-        coefs, *_ = self.basisGetCoefs()
-
-        # for metric in digholoMetrics:
-        #     metrics_ptr = dh_dll.digHoloAutoAlignGetMetrics(self._handleIdx, metricIdx)
-        #     metrics[metricIdx,:] = np.ctypeslib.as_array(metrics_ptr, shape=(int(self._properties["WavelengthCount"])+1,))
-
-        wavelength_count = self.props.get_metric_length()
-        metrics = np.array([
-            np.ctypeslib.as_array(dh_dll.digHoloAutoAlignGetMetrics(self._handleIdx, i), shape=(wavelength_count,))
-            for i in digholoMetrics
-        ])
+            # Still holding the lock: the feeder must not free these buffers mid-copy.
+            self.props.read(dh_dll, self._handleIdx)
+            coefs, *_ = results.basisGetCoefs(dh_dll, self._handleIdx)
+            metrics = results.basisGetMatric(
+                dh_dll, self._handleIdx, self.props.get_metric_length(), digholoMetrics
+            )
 
         self.setProps()  # why???
         self.save_properties_to_json("calib_data/dh_backup")
@@ -283,10 +286,10 @@ class DigHolo:
 
         """
 
-        frameBuffer = self._prepare_frame_buffer(frameBuffer)
-        self.props.check_batch_shape(frameBuffer.shape, batchCount, AvgCount)
-        self.props.apply_batch_counts(dh_dll, self._handleIdx)
         with self._process_grab_lock:
+            frameBuffer = self._prepare_frame_buffer(frameBuffer)
+            self.props.check_batch_shape(frameBuffer.shape, batchCount, AvgCount)
+            self.props.apply_batch_counts(dh_dll, self._handleIdx)
             self._batch_frame_buffer_ptr = frameBuffer.copy() if makeBufferCopy else frameBuffer #Keep pointing to the original frame buffer or copy it
             frameBufferPtr = self._batch_frame_buffer_ptr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
             dh_dll.digHoloSetBatch(self._handleIdx, self.props.get_batch_count(), frameBufferPtr)
@@ -301,21 +304,22 @@ class DigHolo:
             batchCount_c, polCount_c = self.props.get_batch_and_pol_counts()
             modeCount_c= ctypes.c_int()
             CoefptrOut = dh_dll.digHoloProcessBatch(self._handleIdx,ctypes.byref(batchCount_c),ctypes.byref(modeCount_c),ctypes.byref(polCount_c))
+            coefs_raw = np.ctypeslib.as_array(CoefptrOut, shape=(batchCount_c.value,2*modeCount_c.value*polCount_c.value))  # NOTE the 2 is to account for complex values
+            coefs = coefs_raw[:,0::2]+1j*coefs_raw[:,1::2]
 
-
-        coefs = np.ctypeslib.as_array(CoefptrOut, shape=(batchCount_c.value,2*modeCount_c.value*polCount_c.value))  # NOTE the 2 is to account for complex values
-        coefs = coefs[:,0::2]+1j*coefs[:,1::2]
-        
-        if CalculateMetrics:
-            self.autoAlignCalcMetrics()
-            return coefs, self.basisGetMatric()
+            if CalculateMetrics:
+                dh_dll.digHoloAutoAlignCalcMetrics(self._handleIdx)
+                metrics = results.basisGetMatric(
+                    dh_dll, self._handleIdx, self.props.get_metric_length(), digholoMetrics
+                )
+                return coefs, metrics
 
         return coefs
 
 
     def _prepare_frame_buffer(self, frameBuffer):
         """Contiguous float32 crop so H/W are multiples of 16; sync FrameHeight/Width."""
-        frameBuffer = np.asarray(frameBuffer)
+        frameBuffer = np.asarray(frameBuffer, dtype = np.float32)
         cropped = utilities.crop_frames_to_multiple_of_16(frameBuffer)
         h, w = int(cropped.shape[-2]), int(cropped.shape[-1])
         props = self.props.as_dict()
@@ -326,15 +330,13 @@ class DigHolo:
         return cropped
 
     def proccesBatchFrequencySweepLinear(self, frameBuffer, lambdaStart: float, lambdaStop: float, lambdaCount: int, makeBufferCopy = False):
-        frameBuffer = self._prepare_frame_buffer(frameBuffer)
-        self.props.check_batch_shape(frameBuffer.shape)
-        self.props.apply_batch_counts(dh_dll, self._handleIdx)
-
         with self._process_grab_lock:
+            frameBuffer = self._prepare_frame_buffer(frameBuffer)
+            self.props.check_batch_shape(frameBuffer.shape)
+            self.props.apply_batch_counts(dh_dll, self._handleIdx)
             self._batch_frame_buffer_ptr = frameBuffer.copy() if makeBufferCopy else frameBuffer #Keep pointing to the original frame buffer or copy it
             frameBufferPtr = self._batch_frame_buffer_ptr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
             dh_dll.digHoloSetBatch(self._handleIdx, self.props.get_batch_count(), frameBufferPtr)
-
 
             # proccess batch
             batchCount_c, polCount_c = self.props.get_batch_and_pol_counts()
@@ -343,9 +345,13 @@ class DigHolo:
                                                                 ctypes.byref(batchCount_c),ctypes.byref(modeCount_c),ctypes.byref(polCount_c),
                                                                 lambdaStart, lambdaStop, lambdaCount
                                                                 )
-        self.updateWavelenghts()
-        coefs = np.ctypeslib.as_array(CoefptrOut, shape=(batchCount_c.value, 2 * modeCount_c.value * polCount_c.value))  # NOTE the 2 is to account for complex values
-        coefs = coefs[:, 0::2] + 1j * coefs[:, 1::2]
+            coefs_raw = np.ctypeslib.as_array(CoefptrOut, shape=(batchCount_c.value, 2 * modeCount_c.value * polCount_c.value))  # NOTE the 2 is to account for complex values
+            coefs = coefs_raw[:, 0::2] + 1j * coefs_raw[:, 1::2]
+            wavelengthCount_c = ctypes.c_int()
+            wavelengths_raw = dh_dll.digHoloConfigGetWavelengths(self._handleIdx, ctypes.byref(wavelengthCount_c))
+            wavelengths_out = np.ctypeslib.as_array(wavelengths_raw, shape=(wavelengthCount_c.value,)).copy()
+
+        self.props.set_wavelength_axis(wavelengths_out[0], wavelengths_out.shape[0])
         return coefs, batchCount_c.value, modeCount_c.value, polCount_c.value
 
     def setWavelengthOrdering(
@@ -389,10 +395,12 @@ class DigHolo:
         Returns:
 
         """
-        return dh_dll.digHoloConfigSetWavelengthOrdering(self._handleIdx, inoutIdx, ordering)
+        with self._process_grab_lock:
+            return dh_dll.digHoloConfigSetWavelengthOrdering(self._handleIdx, inoutIdx, ordering)
 
     def getWavelengthOrdering(self, inoutIdx: dh_dll.DIGHOLO_WAVELENGTHORDER_INPUT | dh_dll.DIGHOLO_WAVELENGTHORDER_OUTPUT):
-        return dh_dll.digHoloConfigGetWavelengthOrdering(self._handleIdx, inoutIdx)
+        with self._process_grab_lock:
+            return dh_dll.digHoloConfigGetWavelengthOrdering(self._handleIdx, inoutIdx)
 
     def setWavelengthsLinearFrequency(self, wavelengthStart: float, wavelengthStop: float, wavelengthCount: int):
         """
@@ -406,8 +414,9 @@ class DigHolo:
         Returns:
             errorCode
         """
-        dh_dll.digHoloConfigSetWavelengthsLinearFrequency(self._handleIdx, wavelengthStart, wavelengthStop, wavelengthCount)
-        return self.updateWavelenghts()
+        with self._process_grab_lock:
+            dh_dll.digHoloConfigSetWavelengthsLinearFrequency(self._handleIdx, wavelengthStart, wavelengthStop, wavelengthCount)
+            return self.updateWavelenghts()
 
     def setWavelength(self, wavelength):
         self.setProps(Wavelength=wavelength)
@@ -417,8 +426,9 @@ class DigHolo:
         if isinstance(wavelengths, list):
             wavelengths = np.asarray(wavelengths, dtype=np.float32)
         wavelengthsPtr = wavelengths.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        dh_dll.digHoloConfigSetWavelengths(self._handleIdx, wavelengthsPtr, wavelengths.size)
-        return self.updateWavelenghts()
+        with self._process_grab_lock:
+            dh_dll.digHoloConfigSetWavelengths(self._handleIdx, wavelengthsPtr, wavelengths.size)
+            return self.updateWavelenghts()
 
     def getWavelengths(self):
         """
@@ -426,9 +436,10 @@ class DigHolo:
         Note:
             This may only be updated after digital holography processing has been performed
         """
-        wavelengthCount_c = ctypes.c_int()
-        wavelengths_raw = dh_dll.digHoloConfigGetWavelengths(self._handleIdx, ctypes.byref(wavelengthCount_c))
-        wavelengths_out = np.ctypeslib.as_array(wavelengths_raw, shape=(wavelengthCount_c.value,)).copy()
+        with self._process_grab_lock:
+            wavelengthCount_c = ctypes.c_int()
+            wavelengths_raw = dh_dll.digHoloConfigGetWavelengths(self._handleIdx, ctypes.byref(wavelengthCount_c))
+            wavelengths_out = np.ctypeslib.as_array(wavelengths_raw, shape=(wavelengthCount_c.value,)).copy()
         return self.updateWavelenghts(wavelengths_out)
 
     def updateWavelenghts(self, wavelengths=None):
@@ -441,7 +452,6 @@ class DigHolo:
     
     def configSetBasisTypeCustom(self, transformMatrix):
         # self._properties["basisType"] = 2  # 2 - custom
-        self.setProps(basisType=self.dll.DIGHOLO_BASISTYPE_CUSTOM)  # int 2
         TransformMatrix_dims = transformMatrix.shape
         modeCountIn=TransformMatrix_dims[0]
         modeCountOut=TransformMatrix_dims[1]
@@ -450,30 +460,46 @@ class DigHolo:
 
         transformMatrixPtr = transformMatrix_as_float.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
 
-        error=dh_dll.digHoloConfigSetBasisTypeCustom (self._handleIdx,  modeCountIn, modeCountOut,transformMatrixPtr)
+        with self._process_grab_lock:
+            self.props.update(basisType=self.dll.DIGHOLO_BASISTYPE_CUSTOM)
+            self.props.apply(dh_dll, self._handleIdx)
+            error=dh_dll.digHoloConfigSetBasisTypeCustom (self._handleIdx,  modeCountIn, modeCountOut,transformMatrixPtr)
         print("return",  error)
         return transformMatrix_as_float
         
     def basisGetCoefs(self):
         """Retrieve the basis coefficients from the DLL as a complex NumPy array."""
-        return results.basisGetCoefs(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            return results.basisGetCoefs(dh_dll, self._handleIdx)
 
     def autoAlignCalcMetrics(self):
-        return dh_dll.digHoloAutoAlignCalcMetrics(self._handleIdx)
+        with self._process_grab_lock:
+            return dh_dll.digHoloAutoAlignCalcMetrics(self._handleIdx)
 
     def basisGetMatric(self):
-        return results.basisGetMatric(dh_dll, self._handleIdx, self.props.get_metric_length(), digholoMetrics)
+        with self._process_grab_lock:
+            return results.basisGetMatric(dh_dll, self._handleIdx, self.props.get_metric_length(), digholoMetrics)
 
     def getFields16(self):
-        return results.getFields16(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            field_r, field_i, field_scale, x, y = results.getFields16(dh_dll, self._handleIdx)
+            return (
+                np.array(field_r, copy=True),
+                np.array(field_i, copy=True),
+                np.array(field_scale, copy=True),
+                np.array(x, copy=True),
+                np.array(y, copy=True),
+            )
     
     def getFields(self):
         """Reconstructed fields, shape (batchCount, polCount, width, height), complex."""
-        return results.getFields(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            return results.getFields(dh_dll, self._handleIdx)
 
 
     def basisGetFields(self):
-        return results.basisGetFields(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            return results.basisGetFields(dh_dll, self._handleIdx)
 
     def getViewPort(self, idx: int, forceProcessing=0):
         """RGB bitmap of an internal buffer. idx 0-9 selects the viewport."""
@@ -489,12 +515,14 @@ class DigHolo:
 
     def getFourierPlaneFull(self):
         """Full Fourier plane for each field, complex."""
-        return results.getFourierPlaneFull(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            return results.getFourierPlaneFull(dh_dll, self._handleIdx)
 
 
     def getFourierPlaneWindow(self):
         """Windowed Fourier plane for each field, complex."""
-        return results.getFourierPlaneWindow(dh_dll, self._handleIdx)
+        with self._process_grab_lock:
+            return results.getFourierPlaneWindow(dh_dll, self._handleIdx)
 
     def startThread(self, cam, loop_period=0.05, cam_rows_range=(0, 256)):
         if self._thread_feeder is None:
@@ -515,9 +543,9 @@ class DigHolo:
             path = path.with_suffix(".json")
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        self.getProps(print_it=print_it) # just update to be sure, there are last props from digiHolo
+        props = self.getProps(print_it=print_it) # snapshot under the lock; write the file after
         with open(str(path), 'w') as f:
-            json.dump(self.props.as_dict(), f, indent=4)
+            json.dump(props, f, indent=4)
 
     def load_properties_from_json(self, path, print_it=True):
         if ".json" not in path:
