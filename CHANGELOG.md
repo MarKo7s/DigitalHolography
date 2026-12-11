@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.2] - 2026-12-11
+
+### Changed
+
+- Root `README.md` is the install page. Folder layout, the DLL edits, the Python interface, and the spherical reference are in `pyDigHolo/README.md`.
+- `digHolo_v2.0.0` is the DLL rebuilt from `digHolo_v1.0.0/src/digHolo.cpp`. `digHolo_v1.0.0/bin/Win64/digHolo.dll` stays the original binary. v2 is dynamically linked to `fftw3f.dll` and `mkl_rt.2.dll`; those runtimes sit in `digHolo_v2.0.0/bin/Win64` next to `digHolo.dll`. `config/appSettings.json` key `digHolo_dll` selects the folder. Restart the kernel after switching.
+- `RefCalibrationSet32` stores the complex reciprocal `1/R` (peak-normalize, then inverse amplitude and conjugate phase). Inverting real and imaginary parts separately zeros a pure-real map and diverges on a unit-amplitude phase. The spherical reference is that phase, so it depends on this reciprocal.
+- The mode-viewport title reports power as `sum(|c|^2)` of the modal coefficients. Pixel power in the reconstructed field still counts light that never entered the basis.
+- `digHoloFFTInitFirstTime` keeps a wisdom path set by `digHoloFFTWWisdomFilename`. The default name in the working directory is used only when no path was set. `DigHolo` points wisdom at `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\fftw`.
+- Python interface: `DigHolo.setProps` / `getProps` go through `Properties` and `digholoHeader`. `SphericalAH`, `SphericalAV`, `FrameWidth`, `FrameHeight`, `PixelSize`, `WavelengthCount`, and `verbosity` stay at the last value Python wrote. `processBatch`, `autoAlign`, and `getViewPort` share `_process_grab_lock`. `DigHoloFeeder` is the camera thread. `digholoResults` copies coefficients and fields out of DLL memory.
+- `SphericalAberration` builds a unitary dual-pol primary spherical (`Z_4^0`) reference and `apply` uploads it with `setRefCalibrationField`. Carpenter’s auto-align covers centre, tilt, defocus, waist, and Fourier radius. The spherical term is there to divide out the higher-order residual those knobs leave, with independent H and V amplitudes. `CustomAutoAlign.run` does native auto-align, a spherical IL/MDL/SNR sweep, then Powell on waist, defocus, and spherical, then centre and tilt. Auto-align flags are left as they were. `reload_referenceField_fromProps` rebuilds the field without flipping `referenceField`.
+
 ## [0.3.1] - 2026-12-11
 
 ### Changed
