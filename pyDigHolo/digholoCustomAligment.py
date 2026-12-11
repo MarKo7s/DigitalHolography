@@ -13,6 +13,27 @@ _AUTOALIGN_FLAGS = (
     "AutoAlignBasisWaist",
 )
 
+_GOALS = ("IL", "MDL", "SNR")
+# MDL is negative dB (larger, closer to zero, is better). IL is a positive loss.
+_GOAL_SENSE = {"IL": -1.0, "MDL": 1.0, "SNR": 1.0}
+
+
+def _normalize_goal(goal):
+    if not isinstance(goal, str):
+        raise TypeError(f"goal must be a string, got {type(goal).__name__}")
+    key = goal.strip().upper()
+    if key not in _GOAL_SENSE:
+        raise ValueError(f"goal must be one of {', '.join(_GOALS)}, got {goal!r}")
+    return key
+
+
+def _goal_value(mdl, il, snr, goal):
+    if goal == "MDL":
+        return float(mdl)
+    if goal == "IL":
+        return float(il)
+    return float(snr)
+
 
 class SphericalOptimizationSweep:
     """Sweep independent H/V primary spherical aberration on one processed batch.
@@ -107,8 +128,13 @@ class SphericalOptimizationSweep:
         self._ij_snr = None
         self._processed = True
 
-    def runSphericalSweep(self, verbose=True, plot=False):
-        """Score every (a_H, a_V) on the stored batch. Returns the SNR vertex."""
+    def runSphericalSweep(self, verbose=True, plot=False, goal="SNR"):
+        """Score every (a_H, a_V) on the stored batch.
+
+        IL, MDL, and SNR maps are always filled. ``goal`` selects the vertex
+        this method returns.
+        """
+        goal = _normalize_goal(goal)
         if not self._processed:
             self.process()
 
@@ -165,7 +191,7 @@ class SphericalOptimizationSweep:
 
         if plot:
             self.plot()
-        return self.getBestSNR()
+        return self.vertex(goal)
 
     def plot(self):
         """Three maps of IL, MDL, and mode-group SNR. Callable after a sweep."""
@@ -187,20 +213,28 @@ class SphericalOptimizationSweep:
         fig.tight_layout()
         return fig
 
+    def vertex(self, goal="SNR"):
+        """Spherical coefficients and IL, MDL, SNR at one vertex.
+
+        IL is the lowest insertion loss. MDL is the least-negative value.
+        SNR is the highest mode-group SNR.
+        """
+        self._require_sweep()
+        goal = _normalize_goal(goal)
+        index = {"IL": self._ij_il, "MDL": self._ij_mdl, "SNR": self._ij_snr}[goal]
+        return self._result_at(*index)
+
     def getBestIL(self):
         """Spherical coefficients and IL, MDL, SNR at the lowest insertion loss."""
-        self._require_sweep()
-        return self._result_at(*self._ij_il)
+        return self.vertex("IL")
 
     def getBestMDL(self):
         """Spherical coefficients and IL, MDL, SNR at the least-negative MDL."""
-        self._require_sweep()
-        return self._result_at(*self._ij_mdl)
+        return self.vertex("MDL")
 
     def getBestSNR(self):
         """Spherical coefficients and IL, MDL, SNR at the highest mode-group SNR."""
-        self._require_sweep()
-        return self._result_at(*self._ij_snr)
+        return self.vertex("SNR")
 
     def _score(self, a_H, a_V):
         phase = np.empty((self.pol_count, self.Z40f.shape[0]), dtype=np.complex64)
@@ -230,11 +264,16 @@ class SphericalOptimizationSweep:
 class CustomAutoAlign:
     """Native auto-align, spherical sweep, then a two-stage Powell search.
 
+    ``sweep_goal`` chooses which spherical vertex seeds Powell.
+    ``powell_goal`` is the quantity Powell optimizes. Both default to SNR.
     Each step is also callable on its own. ``run`` does them in order and then
     ``setPropsBest``. AutoAlign flags are never written. The streamer is not paused.
     """
 
-    def __init__(self, dh, batch=None, referenceField=True, sa_min=-5, sa_max=5, sa_step=1):
+    def __init__(
+        self, dh, batch=None, referenceField=True, sa_min=-5, sa_max=5, sa_step=1,
+        sweep_goal="SNR", powell_goal="SNR",
+    ):
         props = dh.getProps()
         self.dh = dh
         self.referenceField = bool(referenceField)
@@ -248,13 +287,32 @@ class CustomAutoAlign:
         self._n_batch = None
         self.sweep = None
         self.best = None
+        self.sweep_goal = "SNR"
+        self.powell_goal = "SNR"
+        self.setOptimizationGoal(sweep_goal, powell_goal)
         if batch is not None:
             self.setBatch(batch)
 
+    def setOptimizationGoal(self, sweep_goal=None, powell_goal=None):
+        """Choose the spherical vertex Powell starts from, and the Powell objective.
+
+        Pass ``sweep_goal``, ``powell_goal``, or both. An omitted goal keeps its
+        current value. Each is IL, MDL, or SNR. A finished grid is kept; the next
+        ``runCustom`` reads that vertex. ``powell_goal`` is the quantity Powell
+        climbs on the following ``runCustom``. IL is minimized. MDL and SNR are
+        maximized. The two goals may differ. Native ``goalIdx`` is left alone.
+        """
+        if sweep_goal is not None:
+            self.sweep_goal = _normalize_goal(sweep_goal)
+        if powell_goal is not None:
+            self.powell_goal = _normalize_goal(powell_goal)
+        return self.sweep_goal, self.powell_goal
+
     def setBatch(self, batch):
-        """Store the camera frames used by every step."""
+        """Store the camera frames used by every step. Drops a previous spherical sweep."""
         self._batch = np.asarray(batch)
         self._n_batch = int(self._batch.shape[0]) if self._batch.ndim == 3 else 1
+        self.sweep = None
 
     def runNativeAutoAlign(self):
         """digHolo's built-in waist, defocus, centre, and tilt search."""
@@ -262,7 +320,7 @@ class CustomAutoAlign:
         return self.dh.autoAlign(self._batch, AvgCount=0)
 
     def runSphericalSweep(self, verbose=True, plot=False):
-        """Coarse H/V spherical grid. The SNR vertex is the Powell start."""
+        """Coarse H/V spherical grid. Returns the ``sweep_goal`` vertex."""
         self._require_batch()
         self.sweep = SphericalOptimizationSweep(
             self.dh,
@@ -271,11 +329,27 @@ class CustomAutoAlign:
             sa_step=self.sa_step,
             batch=self._batch,
         )
-        return self.sweep.runSphericalSweep(verbose=verbose, plot=plot)
+        return self.sweep.runSphericalSweep(verbose=verbose, plot=plot, goal=self.sweep_goal)
 
-    def runCustom(self, verbose=True):
-        """Powell: waist, defocus, and spherical, then centre and tilt."""
+    def _sweep_ready(self):
+        sweep = self.sweep
+        return (
+            sweep is not None
+            and sweep.IL is not None
+            and sweep.MDL is not None
+            and sweep.SNR is not None
+        )
+
+    def runCustom(self, verbose=True, forceRunSphericalSweep=False):
+        """Powell: waist, defocus, and spherical, then centre and tilt.
+
+        Reuses a finished spherical sweep. Runs one when none is stored.
+        ``forceRunSphericalSweep=True`` scores the grid again, then reads
+        ``sweep_goal`` for the spherical start. ``powell_goal`` is the loss.
+        """
         self._require_batch()
+        if forceRunSphericalSweep or not self._sweep_ready():
+            self.runSphericalSweep(verbose=verbose, plot=False)
         props = self.dh.getProps()
         pol_count = int(props["polCount"])
         if pol_count != 2:
@@ -294,16 +368,14 @@ class CustomAutoAlign:
         ty0_H = float(props["YTiltPolH"])
         ty0_V = float(props["YTiltPolV"])
 
-        if self.sweep is not None and self.sweep.SNR is not None:
-            vertex = self.sweep.getBestSNR()
-            aH0 = float(vertex["a_H"])
-            aV0 = float(vertex["a_V"])
-            if verbose:
-                print(f"SA start from spherical SNR vertex: a_H={aH0:+.3f}, a_V={aV0:+.3f}")
-        else:
-            aH0, aV0 = 2.5, 2.7
-            if verbose:
-                print(f"SA start default (no sweep): a_H={aH0:+.3f}, a_V={aV0:+.3f}")
+        vertex = self.sweep.vertex(self.sweep_goal)
+        aH0 = float(vertex["a_H"])
+        aV0 = float(vertex["a_V"])
+        if verbose:
+            print(
+                f"SA start from spherical {self.sweep_goal} vertex: "
+                f"a_H={aH0:+.3f}, a_V={aV0:+.3f}"
+            )
 
         span = dict(w=0.15 * w0, d=1.5, c=30e-6, t=0.3, a_lo=-5.0, a_hi=5.0)
         state = dict(
@@ -314,7 +386,8 @@ class CustomAutoAlign:
         )
         cache = {}
         eval_log = []
-        tracked = dict(snr=-np.inf, p=None, il=None, mdl=None)
+        sense = _GOAL_SENSE[self.powell_goal]
+        tracked = dict(directed=-np.inf, p=None, il=None, mdl=None, snr=None)
 
         def dh_key(p):
             return (
@@ -376,18 +449,22 @@ class CustomAutoAlign:
                 max_mg=max_mg,
                 pol_count=pol_count,
             )
+            raw = _goal_value(mdl, il, snr, self.powell_goal)
+            directed = sense * raw
             eval_log.append(dict(p, snr=snr, il=il, mdl=mdl))
-            if snr > tracked["snr"]:
-                tracked.update(snr=snr, il=il, mdl=mdl, p=dict(p))
-            if verbose and (len(eval_log) == 1 or len(eval_log) % 5 == 0 or snr >= tracked["snr"] - 1e-9):
+            improved = directed > tracked["directed"]
+            if improved:
+                tracked.update(directed=directed, snr=snr, il=il, mdl=mdl, p=dict(p))
+            if verbose and (len(eval_log) == 1 or len(eval_log) % 5 == 0 or improved):
                 print(
                     f"  eval {len(eval_log):3d}: w={p['w'] / w0:.3f}×  "
                     f"d=({p['dH']:+.2f},{p['dV']:+.2f})  a=({p['aH']:+.2f},{p['aV']:+.2f})  "
                     f"dcXµm=({(p['cxH'] - cx0_H) * 1e6:+.1f},{(p['cxV'] - cx0_V) * 1e6:+.1f})  "
                     f"dtX=({p['txH'] - tx0_H:+.2f},{p['txV'] - tx0_V:+.2f})  "
-                    f"SNR={snr:.3f} IL={il:.3f}  best={tracked['snr']:.3f}"
+                    f"IL={il:.3f} MDL={mdl:.3f} SNR={snr:.3f}  "
+                    f"best {self.powell_goal}={sense * tracked['directed']:.3f}"
                 )
-            return snr
+            return raw
 
         def run_powell(name, keys, u0_map, to_physical, maxfev):
             if verbose:
@@ -396,10 +473,12 @@ class CustomAutoAlign:
 
             def loss(u):
                 state.update(to_physical(dict(zip(keys, u))))
-                snr = evaluate(state)
-                if snr < tracked["snr"] - 1.0 and np.isfinite(tracked["snr"]):
-                    return -(tracked["snr"] - 1.0) + 10.0 * (tracked["snr"] - snr)
-                return -snr
+                raw = evaluate(state)
+                directed = sense * raw
+                best = tracked["directed"]
+                if directed < best - 1.0 and np.isfinite(best):
+                    return -(best - 1.0) + 10.0 * (best - directed)
+                return -directed
 
             result = minimize(
                 loss, u0, method="Powell", bounds=Bounds(-np.ones(len(keys)), np.ones(len(keys))),
@@ -408,19 +487,26 @@ class CustomAutoAlign:
             if tracked["p"] is not None:
                 state.update(tracked["p"])
             if verbose:
-                print(f"Stage '{name}' done. best SNR so far = {tracked['snr']:.3f} dB")
+                print(
+                    f"Stage '{name}' done. best {self.powell_goal} so far = "
+                    f"{sense * tracked['directed']:.3f} dB"
+                )
             return result
 
         if verbose:
+            print(f"goals: sweep vertex={self.sweep_goal}  Powell={self.powell_goal}")
             print(f"AutoAlign waist={w0:.6e}  defocus H/V={d0_H:.4f}/{d0_V:.4f}")
             print(f"centre X H/V={cx0_H:.6e}/{cx0_V:.6e}  Y={cy0_H:.6e}/{cy0_V:.6e}")
             print(f"tilt X H/V={tx0_H:.4f}/{tx0_V:.4f}  Y={ty0_H:.4f}/{ty0_V:.4f}")
             print(f"stage1 spans: waist ±15%, defocus ±{span['d']}, SA [{span['a_lo']},{span['a_hi']}]")
             print(f"stage2 spans: centre ±{span['c'] * 1e6:.0f} µm, tilt ±{span['t']}")
 
-        snr0 = evaluate(state)
+        raw0 = evaluate(state)
         if verbose:
-            print(f"start: SNR={snr0:.3f}  IL={tracked['il']:.3f}  MDL={tracked['mdl']:.3f}")
+            print(
+                f"start: {self.powell_goal}={raw0:.3f}  "
+                f"IL={tracked['il']:.3f}  MDL={tracked['mdl']:.3f}  SNR={tracked['snr']:.3f}"
+            )
 
         def phys_stage1(u):
             mid = 0.5 * (span["a_lo"] + span["a_hi"])
@@ -476,13 +562,16 @@ class CustomAutoAlign:
         self.best = dict(
             p_b,
             snr=tracked["snr"], il=tracked["il"], mdl=tracked["mdl"],
+            score=float(sense * tracked["directed"]),
+            sweep_goal=self.sweep_goal,
+            powell_goal=self.powell_goal,
             n_eval=len(eval_log), n_processBatch=len(cache),
             w0=w0, d0_H=d0_H, d0_V=d0_V,
             cx0_H=cx0_H, cx0_V=cx0_V, cy0_H=cy0_H, cy0_V=cy0_V,
             tx0_H=tx0_H, tx0_V=tx0_V, ty0_H=ty0_H, ty0_V=ty0_V,
         )
         if verbose:
-            print("\n=== Joint best (max SNR tracked) ===")
+            print(f"\n=== Joint best ({self.powell_goal}) ===")
             print(f"  w={p_b['w']:.6e} ({p_b['w'] / w0:.3f}×w0)")
             print(
                 f"  defocus H/V = {p_b['dH']:+.4f} / {p_b['dV']:+.4f}  "
@@ -493,7 +582,11 @@ class CustomAutoAlign:
             print(f"  δtilt X H/V = {p_b['txH'] - tx0_H:+.3f} / {p_b['txV'] - tx0_V:+.3f}")
             print(f"  δtilt Y H/V = {p_b['tyH'] - ty0_H:+.3f} / {p_b['tyV'] - ty0_V:+.3f}")
             print(f"  SA a_H/a_V = {p_b['aH']:+.3f} / {p_b['aV']:+.3f}")
-            print(f"  SNR={tracked['snr']:.3f} dB  IL={tracked['il']:.3f} dB  MDL={tracked['mdl']:.3f} dB")
+            print(
+                f"  {self.powell_goal}={sense * tracked['directed']:.3f} dB  "
+                f"IL={tracked['il']:.3f} dB  MDL={tracked['mdl']:.3f} dB  "
+                f"SNR={tracked['snr']:.3f} dB"
+            )
             print(f"  evals={len(eval_log)}  processBatch_calls={len(cache)}")
         return self.best
 
@@ -522,7 +615,11 @@ class CustomAutoAlign:
         return self.best
 
     def run(self, verbose=True, plot=False):
-        """Native auto-align, spherical sweep, Powell search, then setPropsBest."""
+        """Native auto-align, spherical sweep, Powell search, then setPropsBest.
+
+        Powell reuses the sweep this method just ran. Pass
+        ``forceRunSphericalSweep`` through ``runCustom`` when calling that step alone.
+        """
         self.runNativeAutoAlign()
         self.runSphericalSweep(verbose=verbose, plot=plot)
         self.runCustom(verbose=verbose)

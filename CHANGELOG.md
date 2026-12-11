@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0] - 2026-12-11
+
+### Added
+
+- `CustomAutoAlign.setOptimizationGoal(sweep_goal, powell_goal)` chooses which spherical-sweep vertex seeds Powell and which metric Powell optimizes. Each is `IL`, `MDL`, or `SNR`. Defaults stay SNR and SNR, and the two may differ. IL is minimized. MDL and SNR are maximized. An omitted argument keeps the current goal. Native `goalIdx` is still only the DLL auto-align objective.
+- `runCustom(forceRunSphericalSweep=False)` scores the spherical grid when none is stored and otherwise reuses that grid's spherical start. `True` scores it again. `setBatch` drops the stored sweep.
+
+### Changed
+
+- `SphericalOptimizationSweep.vertex(goal)` and `runSphericalSweep(goal=...)` return the chosen vertex. The IL, MDL, and SNR maps are still all filled, and `plot()` still marks all three.
+
 ## [0.3.2] - 2026-12-11
 
 ### Changed

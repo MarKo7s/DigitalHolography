@@ -114,13 +114,18 @@ ref.apply()       # setRefCalibrationField, and enables the reference
 
 `spherical_wav(wavelengths, lambda0, z0)` scales a coefficient along a wavelength axis for a fixed optical path: `z0 * lambda0 / wavelengths`. A pair `[a_H, a_V]` comes back with a last axis of length 2.
 
-`CustomAutoAlign` is the search the DLL flags do not do. `run` calls native `autoAlign`, sweeps `SphericalAH` and `SphericalAV` on a grid, then a Powell search on waist, defocus, and spherical, then beam centre and tilt. The score is the mode transmission matrix: insertion loss, MDL, and mode-group SNR. `setPropsBest` writes the knobs and uploads the spherical reference. It leaves the AutoAlign flags as they were. The sweep needs `polCount=2`.
+`CustomAutoAlign` is the search the DLL flags do not do. `run` calls native `autoAlign`, sweeps `SphericalAH` and `SphericalAV` on a grid, then a Powell search on waist, defocus, and spherical, then beam centre and tilt. The sweep fills insertion loss, MDL, and mode-group SNR and keeps a vertex for each. `sweep_goal` chooses which vertex seeds Powell. `powell_goal` is the quantity Powell climbs. Both default to SNR, and they may differ. IL is minimized. MDL and SNR are maximized. Native `goalIdx` still belongs only to `autoAlign`. `runCustom` reuses a finished sweep. `forceRunSphericalSweep=True` scores the grid again. `setBatch` drops the stored sweep. `setPropsBest` writes the knobs and uploads the spherical reference. It leaves the AutoAlign flags as they were. The sweep needs `polCount=2`.
 
 ```python
 from pyDigHolo.digholoCustomAligment import CustomAutoAlign
 
 align = CustomAutoAlign(dh, batch=frames, referenceField=True, sa_min=-5, sa_max=5, sa_step=1)
+align.setOptimizationGoal(sweep_goal="IL", powell_goal="SNR")
 align.run()
+
+align.setOptimizationGoal(powell_goal="IL")
+align.runCustom()  # same grid, climb IL
+align.runCustom(forceRunSphericalSweep=True)  # score the grid again
 ```
 
 This reference is the calibration field (`referenceField` / `setRefCalibrationField`). The coefficient view’s “snap reference” is a separate overlap snapshot. It is not this calibration frame.

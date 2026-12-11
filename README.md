@@ -11,8 +11,8 @@ Folder layout, the changes to Carpenter’s DLL, the Python interface, and the s
 Python 3.11 or newer.
 
 ```bash
-pip install "pyDigHolo @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.3.2"
-pip install "pyDigHolo[gui] @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.3.2"
+pip install "pyDigHolo @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.4.0"
+pip install "pyDigHolo[gui] @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.4.0"
 ```
 
 Editable checkout: `pip install -e ".[gui]"`. On Windows, install PySide6 with pip. Do not mix conda Qt with pip PySide6.
