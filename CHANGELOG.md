@@ -1,7 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-11
 
+- Move `config/appSettings.json` to the repo root (sibling of `pyDigHolo/`). Paths resolve under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\` via `pyDigHolo.app_settings`: `viewportLogger`, `console`, `fftw`, and `properties` (replaces the old flat `settings` / CWD console+wisdom dumps).
+- Ship `digHolo_v2.0.0` (reference-calibration reciprocal and mode-viewport power). `config/appSettings.json` selects it with `digHolo_dll`; `digHolo_v1.0.0` remains available.
+- Rename the viewport log settings key from `logger` to `viewportLogger`.
+- `DigHolo` redirects console output and FFTW wisdom to the ProgramData folders from appSettings on construct (wisdom basename is arbitrary; only the `fftw` folder matters).
+- digHolo C: `digHoloFFTInitFirstTime` keeps a path set by `digHoloFFTWWisdomFilename` instead of always resetting to the CWD default (rebuild `digHolo.dll` to pick this up).
 - Split `pyDigHolo.ui` into `viewportInterface` and `settingsInterface` (stable `pyDigHolo.ui` re-exports).
 - `DigHoloProperties` widget: GroupBox `setProps` editor (µm/nm/deg display units), JSON Save/Load, in-memory Backup/Restore, optional `remote()` polling.
 - `DigHolo` holds `_process_grab_lock` around `autoAlign` and every `getViewPort` so the feeder thread cannot re-enter the C++ object while a batch is in flight. digHolo keeps pointers into caller and internal buffers; a concurrent call can race that memory and leak or corrupt it.

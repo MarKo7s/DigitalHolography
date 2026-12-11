@@ -864,16 +864,13 @@ del loaderclass
 # End loader
 add_library_search_dirs([])
 
-# Daniel NOTE I have added these lines so that the digholo dll is visible, I couldnt get ctypesgens to do it.
-# I thought the way of looking for the dll was too convoluted, so I just added the path to the dll to the header file.
-# Currently hardcoded to v1.0.0
+# Resolve digHolo.dll from config/appSettings.json key "digHolo_dll"
+# (folder name under pyDigHolo, e.g. "digHolo_v1.0.0" / "digHolo_v2.0.0").
+# Falls back to the latest digHolo_v* that contains bin/Win64/digHolo.dll.
 #####################################################################
-from pathlib import Path
+from .app_settings import resolve_digHolo_dll_path
 
-dll_path = str(
-    Path(__file__).resolve().parent
-    / "digHolo_v1.0.0" / "bin" / "Win64" / "digHolo.dll"
-)
+dll_path = str(resolve_digHolo_dll_path())
 loader = LibraryLoader()
 _libs = {"digHolo": loader(dll_path)}
 #####################################################################

@@ -1,6 +1,6 @@
 [project]
 name = "pyDigHolo"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python engine for Joel Carpenter's digHolo library"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,7 +23,15 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["pyDigHolo", "pyDigHolo.ui", "pyDigHolo.config"]
+packages = [
+  "pyDigHolo",
+  "pyDigHolo.ui",
+  "pyDigHolo.ui.viewportInterface",
+  "pyDigHolo.ui.settingsInterface",
+]
 
 [tool.setuptools.package-data]
-pyDigHolo = ["digHolo_v1.0.0/bin/Win64/*", "config/appSettings.json"]
+pyDigHolo = [
+  "digHolo_v1.0.0/bin/Win64/*",
+  "digHolo_v2.0.0/bin/Win64/*",
+]

@@ -47,6 +47,9 @@ class Properties:
             "AutoAlignFourierWindowRadius": 1,
             "goalIdx": dh_dll.DIGHOLO_METRIC_IL,
             "basisType": 1,
+            "referenceField": 0,
+            "SphericalAH": 0.0,
+            "SphericalAV": 0.0,
             "resolutionMode": 1,  # same resolution as FFT input or native one after aperture cropping
             "verbosity": 2,
         }
@@ -133,6 +136,7 @@ class Properties:
         dll.digHoloConfigSetAutoAlignFourierWindowRadius(handle, int(props["AutoAlignFourierWindowRadius"]))
 
         dll.digHoloConfigSetVerbosity(handle, props["verbosity"])
+        dll.digHoloConfigSetRefCalibrationEnabled(handle, int(props["referenceField"]))
 
     def apply_batch_counts(self, dll, handle):
         dll.digHoloConfigSetBatchCount(handle, self._data["batchCount"])
@@ -141,8 +145,8 @@ class Properties:
     def read(self, dll, handle):
         """Read DLL settings into the dictionary.
 
-        FrameWidth, FrameHeight, PixelSize, WavelengthCount, and verbosity are left
-        as last written. The DLL getters used here do not return them.
+        FrameWidth, FrameHeight, PixelSize, WavelengthCount, verbosity, SphericalAH,
+        and SphericalAV are left as last written. The DLL getters used here do not return them.
         """
         props = self._data
         props["Wavelength"] = dll.digHoloConfigGetWavelengthCentre(handle)
@@ -183,6 +187,7 @@ class Properties:
 
         props["goalIdx"] = dll.digHoloConfigGetAutoAlignGoalIdx(handle)
         props["basisType"] = dll.digHoloConfigGetBasisType(handle)
+        props["referenceField"] = int(dll.digHoloConfigGetRefCalibrationEnabled(handle))
         return props
 
     def adopt_frame_shape(self, shape, batch_count=1, avg_count=0):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+import numpy as np
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import (
@@ -23,6 +24,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .digholoCarrierModulationEfficiency import CarrierModulationEfficiencyWindow
+from .digholoCoeffsView import DigHoloCoeffsView
 from .digholoViewportViews import (
     VIEWPORT_DEFAULT_SIZE,
     VIEWPORT_MODES,
@@ -41,11 +44,47 @@ _TILE_ORIGIN_X = 20
 _TILE_ORIGIN_Y = 40
 
 
+# digHolo.h DIGHOLO_VIEWPORT_FIELDPLANEMODE. The DLL mode view does not write
+# digHoloPlotString, so the title keeps the field power. Drop this constant
+# and mode_reconstruction_power once digHoloUpdateViewport_Modes writes it.
+_MODE_VIEWPORT = 8
+
+
 def _title_from_metadata(mode_name: str, metadata: list[str] | None) -> str:
     if not metadata or len(metadata) < 3:
         return mode_name
     unit_name, power_value, dimensions = metadata[0], metadata[1], metadata[2]
     return f"{mode_name} | {unit_name} : {power_value} | {dimensions}"
+
+
+def _power_db(power: float) -> str:
+    if power <= 0:
+        return "-inf"
+    return f"{10 * np.log10(power):.2f}"
+
+
+def mode_reconstruction_power(dh) -> list[str] | None:
+    """Power in the basis for viewport 8, in the DLL title layout.
+
+    ``basisGetCoefs`` is ``(batch, pol * modes)``, polarisation-major.
+    The reported number is ``sum(|c|²)`` of the first batch. Replace this
+    with the DLL string when the mode view writes ``digHoloPlotString``.
+    """
+    try:
+        coefs, _batch, mode_count, pol_count = dh.basisGetCoefs()
+    except Exception:
+        return None
+    if mode_count < 1 or pol_count < 1 or coefs.size < mode_count * pol_count:
+        return None
+    frame = np.reshape(coefs[0, : mode_count * pol_count], (pol_count, mode_count))
+    per_pol = np.sum(np.abs(frame) ** 2, axis=1)
+    h = float(per_pol[0])
+    v = float(per_pol[1]) if pol_count > 1 else 0.0
+    return [
+        "Mode power (dB)",
+        _power_db(float(per_pol.sum())),
+        f"(H: {_power_db(h)} V: {_power_db(v)})",
+    ]
 
 
 class _ViewportWindow(QMainWindow):
@@ -74,6 +113,24 @@ class _ViewportWindow(QMainWindow):
         event.accept()
 
 
+class _CoeffsWindow(QMainWindow):
+    """Floating coefficient view. Closing it unchecks the custom-viewport box."""
+
+    def __init__(self, on_user_close, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_user_close = on_user_close
+        self._closing_from_menu = False
+        self.view = DigHoloCoeffsView()
+        self.setCentralWidget(self.view)
+        self.setWindowTitle("Coefficients")
+        self.resize(1040, 860)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if not self._closing_from_menu:
+            self._on_user_close()
+        event.accept()
+
+
 class _SnapHost(QMainWindow):
     """Snap tile host; user close unchecks every snapped mode."""
 
@@ -82,7 +139,6 @@ class _SnapHost(QMainWindow):
         self._on_user_close = on_user_close
         self._closing_internal = False
         self.setWindowTitle("DigHolo Viewports")
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         if not self._closing_internal:
@@ -108,13 +164,14 @@ class DigHoloViewport(QWidget):
         self.setWindowTitle("DigHolo Modes")
         self.setWindowFlags(
             Qt.WindowType.Window
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowCloseButtonHint
             | Qt.WindowType.WindowMinimizeButtonHint
         )
 
         self._checks: dict[int, QCheckBox] = {}
         self._windows: dict[int, _ViewportWindow] = {}
+        self._custom_checks: dict[str, QCheckBox] = {}
+        self._custom_windows: dict[str, QMainWindow] = {}
         self._syncing = False
         self._updating = False
         self._snapped = False
@@ -130,7 +187,7 @@ class DigHoloViewport(QWidget):
         root = QVBoxLayout(self)
         root.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        mode_box = QGroupBox("Viewports")
+        mode_box = QGroupBox("Native viewports")
         mode_layout = QVBoxLayout(mode_box)
         for idx, name in VIEWPORT_MODES.items():
             cb = QCheckBox(name)
@@ -138,6 +195,24 @@ class DigHoloViewport(QWidget):
             mode_layout.addWidget(cb)
             self._checks[idx] = cb
         root.addWidget(mode_box)
+
+        custom_box = QGroupBox("Custom viewports")
+        custom_layout = QVBoxLayout(custom_box)
+        coef_cb = QCheckBox("coefficients")
+        coef_cb.setToolTip("Stream the latest basis coefficients into a bar view.")
+        coef_cb.toggled.connect(self._on_coefficients_toggled)
+        custom_layout.addWidget(coef_cb)
+        self._custom_checks["coefficients"] = coef_cb
+
+        eff_cb = QCheckBox("efficiency")
+        eff_cb.setToolTip(
+            "CarrierModulationEfficiency: live Fourier-window vs full-plane "
+            "efficiency and H−V unbalance (for paddle balance)."
+        )
+        eff_cb.toggled.connect(self._on_efficiency_toggled)
+        custom_layout.addWidget(eff_cb)
+        self._custom_checks["efficiency"] = eff_cb
+        root.addWidget(custom_box)
 
         snap_btn = QPushButton("Snap all viewports together")
         snap_btn.setToolTip("Tile open viewports side-by-side in one window.")
@@ -152,7 +227,7 @@ class DigHoloViewport(QWidget):
         self._fps_label = QLabel("fps: 0.0")
         root.addWidget(self._fps_label)
 
-        self.resize(220, 340)
+        self.resize(240, 460)
 
         self._timer = QTimer(self)
         self._timer.setInterval(refresh_ms)
@@ -177,6 +252,10 @@ class DigHoloViewport(QWidget):
             win._closing_from_menu = True
             win.close()
         self._windows.clear()
+        for win in list(self._custom_windows.values()):
+            win._closing_from_menu = True
+            win.close()
+        self._custom_windows.clear()
         if self._snap_host is not None:
             self._snap_host._closing_internal = True
             self._snap_host.close()
@@ -412,6 +491,170 @@ class DigHoloViewport(QWidget):
             if was_running:
                 self._timer.start()
 
+    # --- custom viewports ---------------------------------------------------
+
+    def _on_coefficients_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        if checked:
+            self._show_coefficients()
+        else:
+            self._hide_coefficients()
+
+    def _on_coefficients_closed(self) -> None:
+        cb = self._custom_checks.get("coefficients")
+        if cb is None:
+            return
+        self._syncing = True
+        try:
+            cb.setChecked(False)
+        finally:
+            self._syncing = False
+        win = self._custom_windows.get("coefficients")
+        if win is not None:
+            win.hide()
+
+    def _show_coefficients(self) -> None:
+        win = self._custom_windows.get("coefficients")
+        if win is None:
+            win = _CoeffsWindow(self._on_coefficients_closed)
+            self._custom_windows["coefficients"] = win
+        try:
+            props = self.dh.getProps()
+            win.view.configure(int(props["polCount"]), int(props["maxMG"]))
+        except Exception:
+            self._log.exception("coefficients configure failed")
+            self._syncing = True
+            try:
+                self._custom_checks["coefficients"].setChecked(False)
+            finally:
+                self._syncing = False
+            return
+        win.show()
+        win.raise_()
+        self._poll_custom()
+
+    def _hide_coefficients(self) -> None:
+        win = self._custom_windows.get("coefficients")
+        if win is None:
+            return
+        win._closing_from_menu = True
+        try:
+            win.hide()
+        finally:
+            win._closing_from_menu = False
+
+    def _on_efficiency_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        if checked:
+            self._show_efficiency()
+        else:
+            self._hide_efficiency()
+
+    def _on_efficiency_closed(self) -> None:
+        cb = self._custom_checks.get("efficiency")
+        if cb is None:
+            return
+        self._syncing = True
+        try:
+            cb.setChecked(False)
+        finally:
+            self._syncing = False
+        win = self._custom_windows.get("efficiency")
+        if win is not None:
+            win.hide()
+
+    def _show_efficiency(self) -> None:
+        win = self._custom_windows.get("efficiency")
+        if win is None:
+            win = CarrierModulationEfficiencyWindow()
+            win.closed.connect(self._on_efficiency_closed)
+            self._custom_windows["efficiency"] = win
+        win.show()
+        win.raise_()
+        self._poll_efficiency()
+
+    def _hide_efficiency(self) -> None:
+        win = self._custom_windows.get("efficiency")
+        if win is not None:
+            win.hide()
+
+    def _open_coef_views(self) -> list[DigHoloCoeffsView]:
+        views: list[DigHoloCoeffsView] = []
+        win = self._custom_windows.get("coefficients")
+        cb = self._custom_checks.get("coefficients")
+        if (
+            win is None
+            or cb is None
+            or not cb.isChecked()
+            or not win.isVisible()
+            or not isinstance(win, _CoeffsWindow)
+        ):
+            return views
+        views.append(win.view)
+        return views
+
+    def _poll_custom(self) -> None:
+        """One coefficient read, then each open coefficient view draws it."""
+        views = self._open_coef_views()
+        if not views:
+            return
+        try:
+            # Copy while the process lock is held. The DLL buffer is replaced
+            # on the next frame, and set_coefs must not keep that pointer.
+            with self.dh._process_grab_lock:
+                raw, *_ = self.dh.basisGetCoefs()
+                coefs = np.array(raw, copy=True)
+        except Exception:
+            self._log.exception("basisGetCoefs failed")
+            return
+        for view in views:
+            try:
+                matched = view.set_coefs(coefs)
+            except Exception:
+                self._log.exception("custom viewport update failed")
+                continue
+            if matched:
+                continue
+            try:
+                props = self.dh.getProps()
+                self._log.info(
+                    "coefficient length mismatch; reconfigure polCount=%s maxMG=%s",
+                    props.get("polCount"),
+                    props.get("maxMG"),
+                )
+                view.configure(int(props["polCount"]), int(props["maxMG"]))
+                view.set_coefs(coefs)
+            except Exception:
+                self._log.exception("coefficients reconfigure failed")
+
+    def _poll_efficiency(self) -> None:
+        """Copy digHolo Fourier buffers and push CarrierModulationEfficiency."""
+        cb = self._custom_checks.get("efficiency")
+        win = self._custom_windows.get("efficiency")
+        if (
+            cb is None
+            or win is None
+            or not cb.isChecked()
+            or not win.isVisible()
+            or not isinstance(win, CarrierModulationEfficiencyWindow)
+        ):
+            return
+        try:
+            with self.dh._process_grab_lock:
+                full = np.array(self.dh.getFourierPlaneFull(), copy=True)
+                window = np.array(self.dh.getFourierPlaneWindow(), copy=True)
+        except Exception:
+            self._log.exception("Fourier plane read failed for efficiency viewport")
+            return
+        if full is None or window is None or full.size == 0 or window.size == 0:
+            return
+        try:
+            win.push(full, window)
+        except Exception:
+            self._log.exception("CarrierModulationEfficiency push failed")
+
     # --- polling ------------------------------------------------------------
 
     def _update(self) -> None:
@@ -423,6 +666,8 @@ class DigHoloViewport(QWidget):
                 if not self._checks[idx].isChecked():
                     continue
                 self._poll_one(idx)
+            self._poll_custom()
+            self._poll_efficiency()
             self._vp_count += 1
             now = time.perf_counter()
             dt = now - self._vp_t0
@@ -464,6 +709,10 @@ class DigHoloViewport(QWidget):
                 )
             return
         rgb, metadata = result
+        if idx == _MODE_VIEWPORT:
+            mode_power = mode_reconstruction_power(self.dh)
+            if mode_power is not None:
+                metadata = mode_power
         view = win.view
         size_changed = view.set_rgb(rgb)
         title = _title_from_metadata(name, metadata)

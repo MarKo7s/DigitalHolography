@@ -23,6 +23,7 @@ import numpy as np
 from . import digholoHeader as dh_dll
 from . import digholoResults as results
 from . import digholoUtilities as utilities
+from .app_settings import console_path, fftw_wisdom_path
 from .digholoLogger import ConsoleLogger
 from .digholoProperties import Properties
 from .digholoStreamer import DigHoloFeeder
@@ -38,8 +39,6 @@ class digholoMetrics(IntEnum):
     SNRBEST= dh_dll.DIGHOLO_METRIC_SNRBEST          # the diagonal/off-diagonal power of the best batch element
     SNRWORST= dh_dll.DIGHOLO_METRIC_SNRWORST        # the diagonal/off-diagonal power of the worst batch element
     SNRMG= dh_dll.DIGHOLO_METRIC_SNRMG              # degenerate mode group signal to noise
-
-CONSOLE_FILENAME = "digHoloConsole.txt"
 
 class DigHolo:
     dll = dh_dll
@@ -99,11 +98,28 @@ class DigHolo:
         # The feeder thread still waits until this thread releases every hold.
         # Copy DLL pointers before leaving the lock; the feeder may free them after.
         self._process_grab_lock = RLock()
+        self._configure_fftw_wisdom_path()
         self.setProps(**kwargs)  # update self._properties and digholo.dll setProps
+        #TODO: Potentially later on we can have one for centre wavelength and one for wavelength sweep
+        #TODO: So internally the digholo wrapper can process wavelength batches with an array of references fields
+        #TODO: Or single wavelengths one using a single reference field. Basically, making easier to switch between the two modes.
+        self.refCalibrationField = None
 
         if consoleRedirectToFile:
-            charPtr = ctypes.c_char_p(CONSOLE_FILENAME.encode('utf-8'))
-            dh_dll.digHoloConsoleRedirectToFile(charPtr)
+            self._configure_console_redirect()
+
+    def _configure_fftw_wisdom_path(self) -> None:
+        """Point FFTW wisdom at ProgramData (appSettings ``fftw``)."""
+        path = fftw_wisdom_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        dh_dll.digHoloFFTWWisdomFilename(str(path).encode("utf-8"))
+
+    def _configure_console_redirect(self) -> None:
+        """Redirect digHolo stdout to ProgramData (appSettings ``console``)."""
+        path = console_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        char_ptr = ctypes.c_char_p(str(path).encode("utf-8"))
+        dh_dll.digHoloConsoleRedirectToFile(char_ptr)
 
     def __del__(self):
         """Destructor to destory the digital holograph object."""
@@ -150,6 +166,17 @@ class DigHolo:
 
         return props
 
+    def reload_referenceField_fromProps(self):
+        """Upload the reference frame stored in the current properties.
+
+        Builds the field from SphericalAH, SphericalAV, and the frame geometry
+        already on this object. Does not change the referenceField enable bit.
+        """
+        props = self.props.as_dict()
+        return utilities.SphericalAberration(
+            self, float(props["SphericalAH"]), float(props["SphericalAV"])
+        ).apply(force_enable=False)
+
     def printProps(self, props=None):
         if not props:
             self.getProps(print_it=True)
@@ -159,14 +186,99 @@ class DigHolo:
         for prop_name, value in props.items():
             print(f"{prop_name:<30} {value}")
 
-
+    #TODO: Very thin wrapper around the C function
+    #! Prefer setRefCalibrationField when a complex field is available.
     def setRefCalibrationIntensity(self, cal):
-        calPtr = cal.ctypes.data_as(ctypes.POINTER(ctypes.c_ushort))
+        """uint16 intensity map at camera pixels; shape (H, W) or (λ, H, W)."""
+        cal_contiguous = np.ascontiguousarray(cal, dtype=np.uint16)
         with self._process_grab_lock:
             wavelengthCount, width, height = self.props.get_calibration_frame()
-            dh_dll.digHoloConfigSetRefCalibrationIntensity(self._handleIdx, calPtr, wavelengthCount, width, height)
+            if cal_contiguous.ndim == 2:
+                h, w = cal_contiguous.shape
+                wavelengthCount_cal = 1
+            elif cal_contiguous.ndim == 3:
+                wavelengthCount_cal, h, w = cal_contiguous.shape
+            else:
+                raise ValueError(
+                    f"Input reference dimension : {cal_contiguous.shape} is not supported"
+                )
+            if h != height or w != width:
+                raise ValueError(
+                    f"Input reference dimension : {cal_contiguous.shape} does not match "
+                    f"camera frame dimension : {height}x{width}"
+                )
+            if wavelengthCount_cal != wavelengthCount:
+                print(
+                    f"Warning: Wavelength count mismatch between calibration and holography. "
+                    f"Calibration: {wavelengthCount_cal} Holography: {wavelengthCount}"
+                )
+            calPtr = cal_contiguous.ctypes.data_as(ctypes.POINTER(ctypes.c_ushort))
+            return dh_dll.digHoloConfigSetRefCalibrationIntensity(
+                self._handleIdx, calPtr, wavelengthCount_cal, width, height
+            )
+
+    def setRefCalibrationEnabled(self, enabled=True):
+        with self._process_grab_lock:
+            return dh_dll.digHoloConfigSetRefCalibrationEnabled(self._handleIdx, enabled)
+
+    def getRefCalibrationEnabled(self):
+        with self._process_grab_lock:
+            return dh_dll.digHoloConfigGetRefCalibrationEnabled(self._handleIdx)
+
+    def setRefCalibrationField(self, cal, forceEnable=True):
+        """Complex reference field at camera pixels.
+
+        ``cal`` is converted to contiguous complex64. Shape must be ``(H, W)``
+        or ``(λ, H, W)``. User can pass a batch over wavelengths to compensate
+        intensity/phase effects (e.g. spherical aberration).
+        """
+        cal_contiguous = np.ascontiguousarray(cal, dtype=np.complex64)
+        with self._process_grab_lock:
+            wavelengthCount, width, height = self.props.get_calibration_frame()
+
+            if cal_contiguous.ndim == 2:
+                h, w = cal_contiguous.shape
+                wavelengthCount_cal = 1
+            elif cal_contiguous.ndim == 3:
+                wavelengthCount_cal, h, w = cal_contiguous.shape
+            else:
+                raise ValueError(
+                    f"Input reference dimension : {cal_contiguous.shape} is not supported"
+                )
+
+            if h != height or w != width:
+                raise ValueError(
+                    f"Input reference dimension : {cal_contiguous.shape} does not match "
+                    f"camera frame dimension : {height}x{width}"
+                )
+
+            # TODO: SweepFrequency batches need extra considerations
+            if wavelengthCount_cal != wavelengthCount:
+                print(
+                    f"Warning: Wavelength count mismatch between calibration and holography. "
+                    f"Calibration: {wavelengthCount_cal} Holography: {wavelengthCount}"
+                )
+
+            # complex64 bytes == interleaved float32 re/im pairs
+            cal_ptr = cal_contiguous.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            _err = dh_dll.digHoloConfigSetRefCalibrationField(
+                self._handleIdx, cal_ptr, wavelengthCount_cal, width, height
+            )
+            if forceEnable:
+                _en = self.setRefCalibrationEnabled(True)
+            else:
+                _en = self.getRefCalibrationEnabled()
+
+        print(f"SetRefCalibrationField → err={_err} (0=OK), enabled={_en}")
+
+        if _err == 0:
+            self.refCalibrationField = cal_contiguous
+        return _err
+
 
     def setBatchCalibration(self, cal_array, polCount=1, batchCount=None):
+        """ This Calibration is a single complex coefficient that multiplies each recovered field.
+        This could be use to correct for intensity or phase variations like dispersion or other effects"""
         cal_array = np.atleast_2d(cal_array)   # shape (1, batchcount)
         if batchCount is None:
             batchCount = self.props.get_batch_count()
@@ -419,8 +531,17 @@ class DigHolo:
             return self.updateWavelenghts()
 
     def setWavelength(self, wavelength):
+        """ Sets centre wavelength at witch diholo operates"""
         self.setProps(Wavelength=wavelength)
         self.setWavelengths([wavelength]) # if sweep before update list
+
+    def resetWavelenghs(self):
+        """ After a wavelength sweep, it could be happen that there is a missmath between wavelength count and batchcount.
+        i.e user process a batch of frames at XX wavelengths but then but then laser return to centre wavelength. Viewport processing would be wrong
+        This function reset the wavelength list to the centre wavelength.
+        """
+        _cnt_wav = self.getProps(print_it=False)["Wavelength"]
+        self.setWavelength(_cnt_wav)
 
     def setWavelengths(self, wavelengths):
         if isinstance(wavelengths, list):

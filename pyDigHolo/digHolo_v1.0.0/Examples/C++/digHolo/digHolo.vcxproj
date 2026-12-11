@@ -133,19 +133,19 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;FFTW_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\FFTW\;$(ONEAPI_ROOT)mkl\latest\include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\Users\ModeLabQBI\anaconda3\Library\include;..\FFTW\</AdditionalIncludeDirectories>
       <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>libfftw3f-3.lib;mkl_intel_lp64.lib;mkl_sequential.lib;mkl_core.lib</AdditionalDependencies>
-      <AdditionalLibraryDirectories>..\FFTW\;$(ONEAPI_ROOT)mkl\latest\lib\intel64\;$(ONEAPI_ROOT)compiler\latest\windows\compiler\lib\intel64\;C:\lapack\LIB;C:\OpenBLAS\lib</AdditionalLibraryDirectories>
+      <AdditionalDependencies>fftw3f.lib;mkl_rt.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>C:\Users\ModeLabQBI\anaconda3\Library\lib;_link</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>

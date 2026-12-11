@@ -45,7 +45,7 @@ On Windows, install PySide6 (and other Qt deps) via pip — do not mix conda Qt 
 | `DigHoloFeeder` | Background thread: camera frames → `processBatch` |
 | `pyDigHolo.ui.viewportInterface` | Live multi-mode viewport windows (`DigHoloViewport`) |
 | `pyDigHolo.ui.settingsInterface` | `setProps` editor (`DigHoloProperties`) + JSON load/save |
-| `config/appSettings.json` | Logger paths and flags |
+| `config/appSettings.json` | ProgramData roots: viewportLogger, console, fftw, properties (sibling of `pyDigHolo/`) |
 
 ## What digHolo does (brief)
 
@@ -221,7 +221,8 @@ vp.start()
 - **Snap all / Float all**: group into one window or separate again.
 - Closing a plot (or the snap host) clears the matching checkbox(es).
 - Window size follows array aspect ratio and `VIEWPORT_DEFAULT_SIZE` in `viewportInterface/digholoViewportViews.py`.
-- Logs: `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\Viewport\DigHoloViewport.log` (`appSettings.json`; `reset_logger` truncates each new `DigHoloViewport`).
+- Logs: `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\logger\DigHoloViewport.log` (`config/appSettings.json` → `viewportLogger`; `reset_logger` truncates each new `DigHoloViewport`).
+- DLL console and FFTW wisdom go under the same module root (`console/`, `fftw/`) via `DigHolo` startup.
 
 <!-- gui-screenshot -->
 ![DigHolo Viewport](docs/images/gui.png)
@@ -229,7 +230,7 @@ vp.start()
 
 ## Properties widget
 
-Same attach pattern — holds a `DigHolo` and calls `setProps` / `getProps`. GroupBoxes follow the `setProps` field groups above. The form shows µm / nm / deg for convenience (`PixelSize`, beam centres, waist in µm; `Wavelength` in nm; tilts in deg; defocus in D) and converts to the SI values `setProps` expects. Beam centre / waist steps are 10 µm; tilt/defocus show 2 decimals with 0.01 steps. `batchCount`, `AvgCount`, `FrameWidth`, and `FrameHeight` are read-only. Save/Load (JSON under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\settings`) and in-memory Backup/Restore sit at the top.
+Same attach pattern — holds a `DigHolo` and calls `setProps` / `getProps`. GroupBoxes follow the `setProps` field groups above. The form shows µm / nm / deg for convenience (`PixelSize`, beam centres, waist in µm; `Wavelength` in nm; tilts in deg; defocus in D) and converts to the SI values `setProps` expects. Beam centre / waist steps are 10 µm; tilt/defocus show 2 decimals with 0.01 steps. `batchCount`, `AvgCount`, `FrameWidth`, and `FrameHeight` are read-only. Save/Load (JSON under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\properties`) and in-memory Backup/Restore sit at the top.
 
 ```python
 from pyDigHolo.ui import DigHoloProperties

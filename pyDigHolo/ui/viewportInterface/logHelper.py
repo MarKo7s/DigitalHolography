@@ -3,55 +3,38 @@
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 
-from ...config import load_app_settings
+from ...app_settings import (
+    lab_root,
+    program_data_root,
+    viewport_logger_dir,
+    viewport_logger_filename,
+    viewport_logger_reset,
+)
 
 _LOGGER_NAME = "DigHoloViewport"
 _cache: logging.Logger | None = None
 
 
-def program_data_root() -> Path:
-    """``C:\\ProgramData`` on Windows via ``%PROGRAMDATA%``."""
-    return Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-
-
-def lab_root() -> Path:
-    """``<ProgramData>/LAB``."""
-    return program_data_root() / "LAB"
-
-
-def _logger_cfg() -> dict:
-    return load_app_settings().get("logger", {})
-
-
-def _viewport_cfg() -> dict:
-    return _logger_cfg().get("viewport", {})
-
-
 def log_dir() -> Path:
-    """``<ProgramData>/LAB/<base_path>/<viewport.subdir>``."""
-    cfg = _logger_cfg()
-    base = cfg.get("base_path", "algorithms")
-    subdir = _viewport_cfg().get("subdir", "DigitalHolography/Viewport")
-    return lab_root() / base / Path(subdir)
+    """``%PROGRAMDATA%/LAB/algorithms/DigitalHolography/logger``."""
+    return viewport_logger_dir()
 
 
 def log_path() -> Path:
-    filename = _viewport_cfg().get("filename", "DigHoloViewport.log")
-    return log_dir() / filename
+    return log_dir() / viewport_logger_filename()
 
 
 def reset_logger_enabled() -> bool:
-    return bool(_logger_cfg().get("reset_logger", False))
+    return viewport_logger_reset()
 
 
 def get_logger(level: int = logging.INFO) -> logging.Logger:
     """Return DigHoloViewport file logger.
 
-    If ``logger.reset_logger`` is true in appSettings.json, handlers are rebuilt
-    and the log file is truncated on every call (fresh session log).
+    If ``viewportLogger.reset_logger`` is true in appSettings.json, handlers are
+    rebuilt and the log file is truncated on every call (fresh session log).
     """
     global _cache
     reset = reset_logger_enabled()
@@ -80,3 +63,13 @@ def get_logger(level: int = logging.INFO) -> logging.Logger:
 
     _cache = None if reset else logger
     return logger
+
+
+__all__ = [
+    "get_logger",
+    "lab_root",
+    "log_dir",
+    "log_path",
+    "program_data_root",
+    "reset_logger_enabled",
+]

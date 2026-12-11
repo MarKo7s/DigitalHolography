@@ -7,7 +7,7 @@ units (µm / nm / deg) and converts on read/write.
 from __future__ import annotations
 
 import copy
-import os
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,21 +24,15 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from ...app_settings import properties_dir
+
 if TYPE_CHECKING:
     from ...digholoObject import DigHolo
-
-# ``C:\ProgramData\LAB\algorithms\DigitalHolography\settings``
-digholoDefaultSavePath: Path = (
-    Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"))
-    / "LAB"
-    / "algorithms"
-    / "DigitalHolography"
-    / "settings"
-)
 
 _READONLY_KEYS = frozenset({"batchCount", "AvgCount", "FrameWidth", "FrameHeight"})
 
@@ -70,9 +64,15 @@ _RESOLUTION_MODES = (
 )
 
 
+def digholoDefaultSavePath() -> Path:
+    """``%PROGRAMDATA%/LAB/algorithms/DigitalHolography/properties``."""
+    return properties_dir()
+
+
 def _ensure_settings_dir() -> Path:
-    digholoDefaultSavePath.mkdir(parents=True, exist_ok=True)
-    return digholoDefaultSavePath
+    path = digholoDefaultSavePath()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _to_ui(key: str, value: Any) -> float:
@@ -120,11 +120,13 @@ class DigHoloProperties(QWidget):
         self._interface_disabled = False
         self._last_props: dict[str, Any] = {}
         self._backup_props: dict[str, Any] | None = None
+        self._custom_visible = False
+        self._tabs: QTabWidget | None = None
+        self._reload_btn: QPushButton | None = None
 
         self.setWindowTitle("DigHolo Properties")
         self.setWindowFlags(
             Qt.WindowType.Window
-            | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowCloseButtonHint
             | Qt.WindowType.WindowMinimizeButtonHint
         )
@@ -163,23 +165,27 @@ class DigHoloProperties(QWidget):
         self._backup_btn = backup_btn
         self._restore_btn = restore_btn
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        form_host = QWidget()
-        form_layout = QVBoxLayout(form_host)
-        form_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._native_host = QWidget()
+        native_layout = QVBoxLayout(self._native_host)
+        native_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._build_source_batch(native_layout)
+        self._build_fourier(native_layout)
+        self._build_modal(native_layout)
+        self._build_autoalign(native_layout)
+        self._build_reference(native_layout)
+        self._build_misc(native_layout)
+        native_layout.addStretch(1)
 
-        self._build_source_batch(form_layout)
-        self._build_fourier(form_layout)
-        self._build_modal(form_layout)
-        self._build_autoalign(form_layout)
-        self._build_misc(form_layout)
-        form_layout.addStretch(1)
+        self._custom_host = QWidget()
+        custom_layout = QVBoxLayout(self._custom_host)
+        custom_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._build_custom(custom_layout)
+        self._park(self._custom_host)
 
-        scroll.setWidget(form_host)
+        scroll = self._make_scroll(self._native_host)
         root.addWidget(scroll)
-        self._form_host = form_host
+        self._body = scroll
+        self._form_host = self._native_host
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
@@ -304,15 +310,88 @@ class DigHoloProperties(QWidget):
             cb = QCheckBox()
             self._register(key, cb, form, key)
 
+    def _build_reference(self, parent: QVBoxLayout) -> None:
+        form = self._add_group(parent, "Reference")
+        cb = QCheckBox()
+        cb.setToolTip("Enable the reference calibration field. Does not rebuild the frame.")
+        self._register("referenceField", cb, form, "referenceField")
+
+    def _build_custom(self, parent: QVBoxLayout) -> None:
+        form = self._add_group(parent, "Spherical aberration")
+        for key in ("SphericalAH", "SphericalAV"):
+            self._register(
+                key,
+                _float_spin(-20.0, 20.0, decimals=3, step=0.1),
+                form,
+                f"{key} (rad)",
+            )
+        btn = QPushButton("Reload reference field")
+        btn.setToolTip(
+            "Build the reference frame from the current properties and upload it. "
+            "Does not change the enable bit."
+        )
+        btn.clicked.connect(self._on_reload_reference)
+        parent.addWidget(btn)
+        parent.addStretch(1)
+        self._reload_btn = btn
+
     def _build_misc(self, parent: QVBoxLayout) -> None:
         form = self._add_group(parent, "Misc")
         self._register("verbosity", _int_spin(0, 10), form, "verbosity")
+
+    def _make_scroll(self, host: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(host)
+        return scroll
+
+    def _park(self, host: QWidget) -> None:
+        """Keep a form host parented and hidden so Qt does not open it as a window."""
+        host.hide()
+        host.setParent(self)
+
+    def _set_custom_tab(self, show: bool) -> None:
+        """Show Native | Custom tabs only when a loaded file contains referenceField."""
+        if show == self._custom_visible:
+            return
+        self._custom_visible = show
+        root = self.layout()
+        old = self._body
+        root.removeWidget(old)
+
+        if show:
+            if isinstance(old, QScrollArea):
+                old.takeWidget()
+            tabs = QTabWidget()
+            tabs.addTab(self._make_scroll(self._native_host), "Native")
+            tabs.addTab(self._make_scroll(self._custom_host), "Custom")
+            self._tabs = tabs
+            self._body = tabs
+        else:
+            if self._tabs is not None:
+                for index in (0, 1):
+                    page = self._tabs.widget(index)
+                    if isinstance(page, QScrollArea):
+                        page.takeWidget()
+            self._park(self._custom_host)
+            self._tabs = None
+            self._body = self._make_scroll(self._native_host)
+
+        old.hide()
+        old.setParent(None)
+        old.deleteLater()
+        root.addWidget(self._body)
+        self._fit_window_height()
+
+    def _on_reload_reference(self) -> None:
+        self.dh.reload_referenceField_fromProps()
 
     def _fit_window_height(self) -> None:
         """Open tall enough that the property groups are exposed; keep width ~380."""
         self._form_host.adjustSize()
         hint_h = self._form_host.sizeHint().height()
-        chrome = 120  # Save/Backup row + window margins
+        chrome = 160 if self._custom_visible else 120  # Save/Backup row, tab bar, margins
         target_h = hint_h + chrome
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
@@ -402,6 +481,8 @@ class DigHoloProperties(QWidget):
                 widget.setEnabled(False)
             else:
                 widget.setEnabled(not disabled)
+        if self._reload_btn is not None:
+            self._reload_btn.setEnabled(not disabled)
 
     # --- JSON / backup ------------------------------------------------------
 
@@ -415,7 +496,11 @@ class DigHoloProperties(QWidget):
         )
         if not path:
             return
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        show_custom = isinstance(raw, dict) and "referenceField" in raw
         self.dh.load_properties_from_json(path, print_it=False)
+        self._set_custom_tab(show_custom)
         self.refresh_from_dh()
 
     def _on_save(self) -> None:

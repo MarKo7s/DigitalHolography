@@ -11,9 +11,10 @@
 
 //Defining this line will enable the Intel SVML library, used for sincos and exp. If SVML is not available, a custom fast sincos, exp will be used instead.
 //_MSC_VER>=1920 should support SVML, as should Intel Compiler
-#if (_MSC_VER>=1920) || defined(__INTEL_COMPILER)
-#define SVML_ENABLE
-#endif
+// Disabled for MSVC-only builds without Intel SVML/runtime libs (libircmt/svml_dispmt).
+//#if (_MSC_VER>=1920) || defined(__INTEL_COMPILER)
+//#define SVML_ENABLE
+//#endif
 
 #ifdef _MSC_VER
 	//Microsoft compiler complains about functions like fopen
@@ -5529,10 +5530,20 @@ public: complex64* GetFieldsBasis(int& modeCountOut, int& polCount, float*& x, f
 
 				  for (size_t idx = 0; idx < length; idx++)
 				  {
-					  //Normalize to a magnitude between 0 and 1, and then inverse and conjugate.
-					  float vR = 1.0f / (digHoloRefCalibration[idx][0] * maxScale);
-					  float vI = -1.0f / (digHoloRefCalibration[idx][1] * maxScale);
-
+					  // Peak-normalize, then store complex reciprocal 1/R
+					  // (= inverse amplitude + conjugate phase). Do NOT invert
+					  // real/imag separately — that zeros pure-real maps and
+					  // blows up on zeros of cos/sin for unit-phase fields.
+					  const float a = digHoloRefCalibration[idx][0] * maxScale;
+					  const float b = digHoloRefCalibration[idx][1] * maxScale;
+					  const float n2 = a * a + b * b;
+					  float vR = 0;
+					  float vI = 0;
+					  if (n2 > 0.0f && isfinite(n2))
+					  {
+						  vR = a / n2;
+						  vI = -b / n2;
+					  }
 					  if (isnan(vR) || isinf(vR) || isnan(vI) || isinf(vI))
 					  {
 						  vR = 0;
@@ -6303,6 +6314,36 @@ private:
 			
 			plotWidth = width;
 			plotHeight = polCount * height;
+
+			// Title power from modal coefficients (sum |c|^2), not reconstructed-field pixels.
+			float modePowerPol[DIGHOLO_POLCOUNTMAX];
+			memset(&modePowerPol[0], 0, sizeof(float) * DIGHOLO_POLCOUNTMAX);
+			const int modeCount = digHoloModeCount;
+			for (int batchIdx = 0; batchIdx < batchCount; batchIdx++)
+			{
+				complex64* coefs = &digHoloOverlapCoefsHG[batchIdx][0];
+				for (int polIdx = 0; polIdx < polCount; polIdx++)
+				{
+					float p = 0;
+					const size_t polOff = ((size_t)polIdx) * (size_t)modeCount;
+					for (int modeIdx = 0; modeIdx < modeCount; modeIdx++)
+					{
+						const float cR = coefs[polOff + modeIdx][0];
+						const float cI = coefs[polOff + modeIdx][1];
+						p += cR * cR + cI * cI;
+					}
+					modePowerPol[polIdx] += p;
+				}
+			}
+			const float modePowerH = modePowerPol[0];
+			const float modePowerV = (polCount > 1) ? modePowerPol[1] : 0.0f;
+			const float pwrDBM = 10.0f * log10f(modePowerH + modePowerV);
+			const float pwrDBMH = 10.0f * log10f(modePowerH);
+			const float pwrDBMV = 10.0f * log10f(modePowerV);
+			std::snprintf(&windowName[0], DIGHOLO_VIEWPORT_NAMELENGTH,
+				"Mode Power (dB) : %2.2f	(H: %2.2f V: %2.2f) [%i x %i]",
+				pwrDBM, pwrDBMH, pwrDBMV, width, height);
+
 			return 1;
 		}
 		else

@@ -17,6 +17,7 @@ def basisGetCoefs(dll, handle):
     CoefptrOut = dll.digHoloBasisGetCoefs(handle, ctypes.byref(batchCount_c), ctypes.byref(modeCount_c), ctypes.byref(polCount_c))
     coefs_raw = np.ctypeslib.as_array(CoefptrOut, shape=(batchCount_c.value, 2 * modeCount_c.value * polCount_c.value))
     coefs = coefs_raw[:, 0::2] + 1j * coefs_raw[:, 1::2]
+    
     return coefs, batchCount_c.value, modeCount_c.value, polCount_c.value
 
 
