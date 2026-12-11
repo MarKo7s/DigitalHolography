@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-11
+
+### Changed
+
+- README covers the reference calibration field, the spherical-aberration reference, `CustomAutoAlign`, and the coefficient and efficiency viewports.
+
 ## [0.3.0] - 2026-12-11
 
 - Move `config/appSettings.json` to the repo root (sibling of `pyDigHolo/`). Paths resolve under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\` via `pyDigHolo.app_settings`: `viewportLogger`, `console`, `fftw`, and `properties` (replaces the old flat `settings` / CWD console+wisdom dumps).

@@ -11,16 +11,16 @@ The Python wrapper around that DLL, including the ctypes header and the C++/DLL 
 Python 3.11 or newer.
 
 ```bash
-pip install "pyDigHolo @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.2.0"
+pip install "pyDigHolo @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.3.1"
 ```
 
 Engine only. For the live viewport UI:
 
 ```bash
-pip install "pyDigHolo[gui] @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.2.0"
+pip install "pyDigHolo[gui] @ git+https://github.com/MarKo7s/DigitalHolography.git@v0.3.1"
 ```
 
-That install includes `digHolo.dll` from `pyDigHolo/digHolo_v1.0.0/bin/Win64`.
+`config/appSettings.json` selects `digHolo_v2.0.0` (reference-calibration reciprocal and mode-viewport power). `digHolo_v1.0.0` stays in the package for rollback.
 
 Editable checkout:
 
@@ -144,7 +144,30 @@ img, meta = dh.getViewPort(1)    # RGB bitmap + [unit, value, dims]
 coefs = dh.processBatch(frames, batchCount=1, makeBufferCopy=True)
 ```
 
-Viewport modes: `1` camera, `2`–`5` Fourier variants, `6`–`8` reconstructed field variants (`VIEWPORT_MODES` in `pyDigHolo.ui`).
+Native viewport modes (`VIEWPORT_MODES` in `pyDigHolo.ui`): `1` camera, `2`–`5` Fourier variants, `6`–`8` reconstructed field variants. The viewport menu also opens two custom windows: basis **coefficients**, and **efficiency** (Fourier-window power versus the full plane, plus H−V unbalance).
+
+## Reference field and spherical auto-align
+
+`referenceField` turns on digHolo's reference calibration. `setRefCalibrationField` uploads a complex frame `(H, W)` or `(λ, H, W)`. `SphericalAberration` builds that frame as a dual-pol primary spherical (Z40) phase, split at the midpoint of the H and V beam centres, and `plot()` draws its phase and amplitude. `apply()` writes it through `setRefCalibrationField`. `reload_referenceField_fromProps` rebuilds from `SphericalAH` and `SphericalAV` without changing the enable bit.
+
+```python
+from pyDigHolo.digholoUtilities import SphericalAberration
+
+ref = SphericalAberration(dh, a_H=1.0, a_V=-0.5)
+ref.plot()
+ref.apply()
+```
+
+`CustomAutoAlign` is the search the built-in auto-align does not do. `run` calls native `autoAlign`, sweeps independent H/V spherical amplitude, then a Powell search on waist, defocus, and spherical, then centre and tilt. It writes the best knobs and uploads the spherical reference. Auto-align flags are left as they were.
+
+```python
+from pyDigHolo.digholoCustomAligment import CustomAutoAlign
+
+align = CustomAutoAlign(dh, batch=frames, referenceField=True, sa_min=-5, sa_max=5, sa_step=1)
+align.run()
+```
+
+Pause a live feeder before `processBatch` inside that search. The properties widget shows a **Custom** tab, with `SphericalAH` / `SphericalAV` and **Reload reference field**, when the loaded JSON contains `referenceField`.
 
 ## Streaming from a camera
 
@@ -230,7 +253,7 @@ vp.start()
 
 ## Properties widget
 
-Same attach pattern — holds a `DigHolo` and calls `setProps` / `getProps`. GroupBoxes follow the `setProps` field groups above. The form shows µm / nm / deg for convenience (`PixelSize`, beam centres, waist in µm; `Wavelength` in nm; tilts in deg; defocus in D) and converts to the SI values `setProps` expects. Beam centre / waist steps are 10 µm; tilt/defocus show 2 decimals with 0.01 steps. `batchCount`, `AvgCount`, `FrameWidth`, and `FrameHeight` are read-only. Save/Load (JSON under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\properties`) and in-memory Backup/Restore sit at the top.
+Same attach pattern — holds a `DigHolo` and calls `setProps` / `getProps`. GroupBoxes follow the `setProps` field groups above, including the reference-field checkbox. The Custom tab holds the spherical amplitudes. The form shows µm / nm / deg for convenience (`PixelSize`, beam centres, waist in µm; `Wavelength` in nm; tilts in deg; defocus in D) and converts to the SI values `setProps` expects. Beam centre / waist steps are 10 µm; tilt/defocus show 2 decimals with 0.01 steps. `batchCount`, `AvgCount`, `FrameWidth`, and `FrameHeight` are read-only. Save/Load (JSON under `%PROGRAMDATA%\LAB\algorithms\DigitalHolography\properties`) and in-memory Backup/Restore sit at the top.
 
 ```python
 from pyDigHolo.ui import DigHoloProperties
